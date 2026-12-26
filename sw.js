@@ -2,7 +2,7 @@
 // Overworld — 100% Static Service Worker (Offline App Shell + Local Awakenings)
 // ============================================================================
 
-const SHELL_CACHE = 'overworld-shell-v7';
+const SHELL_CACHE = 'overworld-shell-v8';
 const PRECIP_SYNC_TAG = 'overworld-precip-check';
 const DB_NAME = 'overworld_db';
 const DB_STORE = 'kv';

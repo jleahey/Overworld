@@ -1280,10 +1280,10 @@ export function renderMiniIsoIcon(weatherCode, isDay = 1, opts = {}) {
   } else if (kind === 'rain-snow') {
     const proj = createProjector(25, 20.5, 7.7, 3.85, 7.7);
     const drops =
-      '<line x1="14" y1="26.5" x2="10.5" y2="36" stroke="#0284c7" stroke-width="2.6" stroke-linecap="round"/>' +
-      '<line x1="21.5" y1="29" x2="18.2" y2="39.5" stroke="#0284c7" stroke-width="2.6" stroke-linecap="round"/>';
-    const flakes = snowflakeSprite(28.5, 39, 3.9) + snowflakeSprite(36.5, 32.5, 4.1);
-    body = drops + flakes + renderMiniVoxelCloud(proj, rainCloud);
+      '<line x1="14" y1="26.5" x2="10" y2="37.5" stroke="#0284c7" stroke-width="2.7" stroke-linecap="round"/>' +
+      '<line x1="37" y1="26.5" x2="33" y2="37.5" stroke="#0284c7" stroke-width="2.7" stroke-linecap="round"/>';
+    const flake = snowflakeSprite(22.5, 36.5, 4.4);
+    body = drops + flake + renderMiniVoxelCloud(proj, rainCloud);
   } else if (kind === 'storm') {
     const proj = createProjector(25, 19.5, 7.7, 3.85, 7.7);
     const bolt =

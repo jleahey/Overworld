@@ -1508,26 +1508,30 @@ details[open] > summary::before {
   color: var(--ink-secondary);
 }
 
-.hour-accum.is-mixed-rain .pop-glyph {
+.hour-accum .col-num {
+  gap: 1.5px;
+}
+
+.hour-accum.is-rain .pop-glyph {
   width: 7px;
   height: 8.5px;
   color: var(--rain);
 }
 
-.hour-accum.is-mixed-snow .pop-glyph {
-  width: 8px;
-  height: 8px;
+.hour-accum.is-snow .pop-glyph {
+  width: 7.5px;
+  height: 7.5px;
   color: var(--accent-ink);
 }
 
 @media (prefers-color-scheme: dark) {
-  .hour-accum.is-mixed-snow .pop-glyph {
+  .hour-accum.is-snow .pop-glyph {
     color: #93c5fd;
   }
 }
 
 @supports (color: light-dark(white, black)) {
-  .hour-accum.is-mixed-snow .pop-glyph {
+  .hour-accum.is-snow .pop-glyph {
     color: light-dark(#0369a1, #93c5fd);
   }
 }
@@ -2121,12 +2125,18 @@ dialog::backdrop {
 
 .legend-pop-sample {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
   min-inline-size: 3.1rem;
   padding: 0.28rem 0.45rem;
   border-radius: 8px;
   background: var(--slab-bg);
   border: 1px solid var(--slab-border);
   font-size: 0.74rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
 
 .legend-temp-swatch {

@@ -1047,6 +1047,7 @@ export const MINI_ICON_SPECS = [
   { label: 'Heavy Rain', cue: 'Downpour · 5 drops', code: 65, isDay: 1, opts: { precipProb: 90, precipInches: 0.25, tempF: 52 } },
   { label: 'Light Snow', cue: 'Flurries · 2 crystals', code: 71, isDay: 1, opts: { precipProb: 40, tempF: 30 } },
   { label: 'Heavy Snow', cue: 'Snowfall · 3 crystals', code: 75, isDay: 1, opts: { precipProb: 85, tempF: 24 } },
+  { label: 'Rain & Snow', cue: 'Mixed drops + crystals', code: 75, isDay: 1, opts: { precipProb: 90, tempF: 33, precipMode: 'mixed' } },
   { label: 'Thunderstorm', cue: 'Lightning & storm cell', code: 95, isDay: 1, opts: { precipProb: 85, tempF: 74 } },
 ];
 
@@ -1063,8 +1064,11 @@ export function isSnowPrecip(weatherCode, tempF = 60) {
   return false;
 }
 
-export function renderPrecipGlyph(isSnow = false) {
-  if (isSnow) {
+export function renderPrecipGlyph(mode = false) {
+  if (mode === 'mixed') {
+    return '<svg class="pop-glyph is-mixed" viewBox="0 0 20 14" aria-hidden="true"><path d="M5 1.4C5 1.4 1.3 6 1.3 8.7a3.7 3.7 0 0 0 7.4 0C8.7 6 5 1.4 5 1.4Z" fill="currentColor"/><g stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><line x1="14.6" y1="2.2" x2="14.6" y2="11.8"/><line x1="10.4" y1="4.6" x2="18.8" y2="9.4"/><line x1="10.4" y1="9.4" x2="18.8" y2="4.6"/></g></svg>';
+  }
+  if (mode === true || mode === 'snow') {
     return '<svg class="pop-glyph is-flake" viewBox="0 0 14 14" aria-hidden="true"><g stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><line x1="7" y1="1.3" x2="7" y2="12.7"/><line x1="2.1" y1="4.15" x2="11.9" y2="9.85"/><line x1="2.1" y1="9.85" x2="11.9" y2="4.15"/></g></svg>';
   }
   return '<svg class="pop-glyph is-drop" viewBox="0 0 12 14" aria-hidden="true"><path d="M6 1.1C6 1.1 1.6 6.2 1.6 9.1a4.4 4.4 0 0 0 8.8 0C10.4 6.2 6 1.1 6 1.1Z" fill="currentColor"/></svg>';
@@ -1106,12 +1110,16 @@ function renderMiniVoxelCloud(proj, palette) {
   return `<g>${renderMiniCloudPuffs(proj, outlinePal)}${renderMiniCloudPuffs(proj, fillPal)}</g>`;
 }
 
-export function resolveIconKind(weatherCode, isDay = 1, { precipProb = null, precipInches = 0, tempF = 60 } = {}) {
+export function resolveIconKind(weatherCode, isDay = 1, { precipProb = null, precipInches = 0, tempF = 60, precipMode = null } = {}) {
   const code = Number(weatherCode ?? 0);
   let base = classifyWeather(code, isDay, tempF).kind;
   const hasProb = precipProb !== null && precipProb !== undefined && Number.isFinite(Number(precipProb));
   const pop = hasProb ? Number(precipProb) : null;
   const amt = Number(precipInches || 0);
+
+  if (precipMode === 'mixed' && base !== 'storm') {
+    return 'rain-snow';
+  }
 
   // Rule A: Suppress phantom rain/snow when probability is very low (< 20%) and amount is negligible
   if (pop !== null && pop < 20 && amt < 0.02) {
@@ -1122,7 +1130,14 @@ export function resolveIconKind(weatherCode, isDay = 1, { precipProb = null, pre
 
   // Rule B: Surface light precipitation when probability is meaningful (>= 35%) even if deterministic code <= 3
   if (pop !== null && pop >= 35 && (base === 'clear' || base === 'partly' || base === 'overcast')) {
-    base = Number(tempF) <= 32 ? 'snow' : 'rain';
+    base = precipMode === 'snow' || (precipMode !== 'rain' && Number(tempF) <= 32) ? 'snow' : 'rain';
+  }
+
+  // Align rain/snow icon family with measured precipitation breakdown when explicitly known
+  if (precipMode === 'rain' && base === 'snow') {
+    base = 'rain';
+  } else if (precipMode === 'snow' && (base === 'drizzle' || base === 'rain')) {
+    base = 'snow';
   }
 
   // Rule C: Scale rain & snow droplet/crystal density monotonically with probability & intensity
@@ -1157,6 +1172,7 @@ const MINI_KIND_INFO = {
   'heavy-rain': { label: 'Heavy Rain', cue: 'Heavy rain or downpour' },
   'light-snow': { label: 'Light Snow', cue: 'Snow flurries or light snow' },
   'heavy-snow': { label: 'Heavy Snow', cue: 'Steady or heavy snowfall' },
+  'rain-snow': { label: 'Rain & Snow', cue: 'Rain and snow mix' },
   storm: { label: 'Thunderstorm', cue: 'Thunder & lightning' },
 };
 
@@ -1261,6 +1277,13 @@ export function renderMiniIsoIcon(weatherCode, isDay = 1, opts = {}) {
     const proj = createProjector(25, 20.5, 7.7, 3.85, 7.7);
     const flakes = snowflakeSprite(13.5, 34, 4.5) + snowflakeSprite(24, 39, 4.6) + snowflakeSprite(34.5, 34, 4.5);
     body = flakes + renderMiniVoxelCloud(proj, whiteCloud);
+  } else if (kind === 'rain-snow') {
+    const proj = createProjector(25, 20.5, 7.7, 3.85, 7.7);
+    const drops =
+      '<line x1="14" y1="26.5" x2="10.5" y2="36" stroke="#0284c7" stroke-width="2.6" stroke-linecap="round"/>' +
+      '<line x1="21.5" y1="29" x2="18.2" y2="39.5" stroke="#0284c7" stroke-width="2.6" stroke-linecap="round"/>';
+    const flakes = snowflakeSprite(28.5, 39, 3.9) + snowflakeSprite(36.5, 32.5, 4.1);
+    body = drops + flakes + renderMiniVoxelCloud(proj, rainCloud);
   } else if (kind === 'storm') {
     const proj = createProjector(25, 19.5, 7.7, 3.85, 7.7);
     const bolt =

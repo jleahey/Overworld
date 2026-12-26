@@ -56,22 +56,43 @@ export function normalizeSnowInches(rawVal, unitHint = 'inch') {
   return unitHint === 'cm' ? v / 2.54 : v;
 }
 
-export function formatCompactAccum(precipInches, unit = 'F', { snowInches = 0, isSnow = false, wmoCode = 0 } = {}) {
-  const code = Number(wmoCode ?? 0);
-  const snowIn = Number(snowInches ?? 0);
-  const rainIn = Number(precipInches ?? 0);
+export function extractLiquidRainInches(precipInches, snowInches = 0, rainInches = null, showersInches = null) {
+  const precip = Math.max(0, Number(precipInches ?? 0) || 0);
+  const snow = Math.max(0, Number(snowInches ?? 0) || 0);
+  const hasExplicitRain = rainInches !== null && rainInches !== undefined && Number.isFinite(Number(rainInches));
+  const rain = hasExplicitRain ? Math.max(0, Number(rainInches)) : 0;
+  const showers =
+    showersInches !== null && showersInches !== undefined && Number.isFinite(Number(showersInches))
+      ? Math.max(0, Number(showersInches))
+      : 0;
 
-  if (isSnow && snowIn >= 0.04) {
-    if (unit === 'C') {
-      const cm = snowIn * 2.54;
-      if (cm < 0.2) return '<.2cm';
-      return cm < 10 ? `${stripLeadingZeroDecimal(cm.toFixed(1))}cm` : `${Math.round(cm)}cm`;
-    }
-    if (snowIn < 0.1) return '<.1"';
-    return snowIn < 10 ? `${stripLeadingZeroDecimal(snowIn.toFixed(1))}"` : `${Math.round(snowIn)}"`;
+  if (snow <= 0) {
+    return hasExplicitRain ? Math.max(precip, rain + showers) : precip;
   }
 
+  // Open-Meteo converts snow liquid water equivalent at 7:1 (0.7 cm snow per 1 mm water).
+  // `showers` can include convective snow showers, so bound liquid rain between `rain` and `rain + showers`.
+  const nonSnowPrecip = Math.max(0, precip - snow / 7);
+  if (hasExplicitRain) {
+    return Math.max(rain, Math.min(rain + showers, nonSnowPrecip));
+  }
+  return nonSnowPrecip;
+}
+
+function isSnowCodeOrFreezing(wmoCode, tempF = 60) {
+  const code = Number(wmoCode ?? 0);
+  const t = Number(tempF ?? 60);
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return true;
+  if (code >= 51 && code <= 67 && t <= 32) return true;
+  if (code < 51 && t <= 32) return true;
+  return false;
+}
+
+export function formatRainAccum(rainInches, unit = 'F', { wmoCode = 0 } = {}) {
+  const code = Number(wmoCode ?? 0);
+  const rainIn = Math.max(0, Number(rainInches ?? 0) || 0);
   const activeDrizzleCode = code >= 51 && code <= 57;
+
   if (unit === 'C') {
     const mm = rainIn * 25.4;
     if (mm < 0.1) return activeDrizzleCode ? '<.2mm' : '';
@@ -82,6 +103,89 @@ export function formatCompactAccum(precipInches, unit = 'F', { snowInches = 0, i
   if (rainIn < 0.004) return activeDrizzleCode ? '<.01"' : '';
   if (rainIn < 0.01) return '<.01"';
   return rainIn < 1 ? `${stripLeadingZeroDecimal(rainIn.toFixed(2))}"` : rainIn < 10 ? `${rainIn.toFixed(1)}"` : `${Math.round(rainIn)}"`;
+}
+
+export function formatSnowAccum(snowInches, unit = 'F') {
+  const snowIn = Math.max(0, Number(snowInches ?? 0) || 0);
+  if (snowIn < 0.04) return '';
+  if (unit === 'C') {
+    const cm = snowIn * 2.54;
+    if (cm < 0.2) return '<.2cm';
+    return cm < 10 ? `${stripLeadingZeroDecimal(cm.toFixed(1))}cm` : `${Math.round(cm)}cm`;
+  }
+  if (snowIn < 0.1) return '<.1"';
+  return snowIn < 10 ? `${stripLeadingZeroDecimal(snowIn.toFixed(1))}"` : `${Math.round(snowIn)}"`;
+}
+
+export function resolvePrecipBreakdown({
+  precipInches = 0,
+  snowInches = 0,
+  rainInches = null,
+  showersInches = null,
+  wmoCode = 0,
+  tempF = 60,
+  pop = 0,
+  isDaily = false,
+} = {}) {
+  const precipIn = Math.max(0, Number(precipInches ?? 0) || 0);
+  const snowIn = Math.max(0, Number(snowInches ?? 0) || 0);
+  const liquidRainIn = extractLiquidRainInches(precipIn, snowIn, rainInches, showersInches);
+  const code = Number(wmoCode ?? 0);
+  const activeDrizzleCode = code >= 51 && code <= 57;
+
+  // Require meaningful amounts of both to trigger mixed mode so 0.01–0.03" boundary noise stays clean
+  const mixedRainMin = isDaily ? 0.05 : 0.02;
+  const mixedSnowMin = isDaily ? 0.1 : 0.05;
+
+  const hasMeasurableSnow = snowIn >= 0.04;
+  const hasSignificantRain = liquidRainIn >= mixedRainMin;
+  const hasSignificantSnow = snowIn >= mixedSnowMin;
+
+  if (hasSignificantRain && hasSignificantSnow) {
+    return {
+      mode: 'mixed',
+      rainInches: liquidRainIn,
+      snowInches: snowIn,
+      showRain: true,
+      showSnow: true,
+    };
+  }
+
+  if (hasSignificantSnow || (hasMeasurableSnow && !hasSignificantRain)) {
+    return {
+      mode: 'snow',
+      rainInches: liquidRainIn,
+      snowInches: snowIn,
+      showRain: false,
+      showSnow: true,
+    };
+  }
+
+  if (hasSignificantRain || liquidRainIn >= 0.01 || (liquidRainIn >= 0.004 && (pop >= 25 || code >= 51))) {
+    return {
+      mode: 'rain',
+      rainInches: liquidRainIn,
+      snowInches: 0,
+      showRain: true,
+      showSnow: false,
+    };
+  }
+
+  const snowChance = isSnowCodeOrFreezing(code, tempF);
+  return {
+    mode: snowChance ? 'snow' : 'rain',
+    rainInches: liquidRainIn,
+    snowInches: snowIn,
+    showRain: !snowChance && !isDaily && activeDrizzleCode,
+    showSnow: false,
+  };
+}
+
+export function formatCompactAccum(precipInches, unit = 'F', { snowInches = 0, isSnow = false, wmoCode = 0 } = {}) {
+  if (isSnow && Number(snowInches ?? 0) >= 0.04) {
+    return formatSnowAccum(snowInches, unit);
+  }
+  return formatRainAccum(precipInches, unit, { wmoCode });
 }
 
 export function formatPlaceLabel(loc) {
@@ -99,7 +203,7 @@ export function formatPlaceLabel(loc) {
 }
 
 function cacheKey(lat, lon) {
-  return `ws_cache_v5_${Number(lat).toFixed(2)}_${Number(lon).toFixed(2)}`;
+  return `ws_cache_v6_${Number(lat).toFixed(2)}_${Number(lon).toFixed(2)}`;
 }
 
 export function getCachedForecast(lat, lon) {
@@ -163,7 +267,7 @@ async function fetchMetNoFallback(lat, lon) {
   const sym0 = n1.summary?.symbol_code || 'fair_day';
   const isDay0 = sym0.includes('night') ? 0 : 1;
 
-  const hourly = { time: [], temperature_2m: [], precipitation_probability: [], precipitation: [], weather_code: [], is_day: [] };
+  const hourly = { time: [], temperature_2m: [], precipitation_probability: [], precipitation: [], rain: [], showers: [], snowfall: [], weather_code: [], is_day: [] };
   const dailyMap = new Map();
 
   for (const pt of series) {
@@ -175,6 +279,10 @@ async function fetchMetNoFallback(lat, lon) {
     const tempF = cToF(dt.air_temperature ?? 15);
     const precipIn = mmToIn(nx.details?.precipitation_amount ?? 0);
     const wmo = metSymbolToWmo(sym);
+    const isSnowSlot = (wmo >= 71 && wmo <= 77) || wmo === 85 || wmo === 86;
+    const isSleetSlot = sym.toLowerCase().includes('sleet');
+    const rainIn = isSnowSlot ? 0 : isSleetSlot ? precipIn * 0.5 : precipIn;
+    const snowIn = isSnowSlot ? precipIn * 7 : isSleetSlot ? precipIn * 3.5 : 0;
     const pop = wmo >= 51 ? Math.min(95, Math.max(35, Math.round(precipIn * 300 + 35))) : wmo === 3 ? 15 : 5;
 
     if (hourly.time.length < 48) {
@@ -182,18 +290,23 @@ async function fetchMetNoFallback(lat, lon) {
       hourly.temperature_2m.push(tempF);
       hourly.precipitation_probability.push(pop);
       hourly.precipitation.push(precipIn);
+      hourly.rain.push(rainIn);
+      hourly.showers.push(0);
+      hourly.snowfall.push(snowIn);
       hourly.weather_code.push(wmo);
       hourly.is_day.push(sym.includes('night') ? 0 : 1);
     }
 
     if (!dailyMap.has(dayKey)) {
-      dailyMap.set(dayKey, { min: tempF, max: tempF, pop: pop, sum: precipIn, code: wmo });
+      dailyMap.set(dayKey, { min: tempF, max: tempF, pop: pop, sum: precipIn, rainSum: rainIn, snowSum: snowIn, code: wmo });
     } else {
       const rec = dailyMap.get(dayKey);
       if (tempF < rec.min) rec.min = tempF;
       if (tempF > rec.max) rec.max = tempF;
       if (pop > rec.pop) rec.pop = pop;
       rec.sum += precipIn;
+      rec.rainSum += rainIn;
+      rec.snowSum += snowIn;
       if (wmo > rec.code) rec.code = wmo;
     }
   }
@@ -201,6 +314,8 @@ async function fetchMetNoFallback(lat, lon) {
   const days = Array.from(dailyMap.entries()).slice(0, 10);
   return {
     timezone: 'UTC',
+    hourly_units: { precipitation: 'inch', rain: 'inch', showers: 'inch', snowfall: 'inch' },
+    daily_units: { precipitation_sum: 'inch', rain_sum: 'inch', showers_sum: 'inch', snowfall_sum: 'inch' },
     current: {
       time: hourly.time[0],
       temperature_2m: cToF(d0.air_temperature ?? 15),
@@ -221,6 +336,9 @@ async function fetchMetNoFallback(lat, lon) {
       temperature_2m_min: days.map(([, v]) => v.min),
       precipitation_probability_max: days.map(([, v]) => v.pop),
       precipitation_sum: days.map(([, v]) => v.sum),
+      rain_sum: days.map(([, v]) => v.rainSum),
+      showers_sum: days.map(() => 0),
+      snowfall_sum: days.map(([, v]) => v.snowSum),
     },
   };
 }
@@ -234,8 +352,8 @@ export async function fetchForecast(lat, lon) {
     current: 'temperature_2m,apparent_temperature,relative_humidity_2m,uv_index,is_day,precipitation,weather_code,wind_speed_10m,wind_gusts_10m',
     minutely_15: 'precipitation,weather_code',
     forecast_minutely_15: '8',
-    hourly: 'temperature_2m,precipitation_probability,precipitation,snowfall,weather_code,is_day',
-    daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,snowfall_sum,wind_speed_10m_max,sunrise,sunset',
+    hourly: 'temperature_2m,precipitation_probability,precipitation,rain,showers,snowfall,weather_code,is_day',
+    daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,rain_sum,showers_sum,snowfall_sum,wind_speed_10m_max,sunrise,sunset',
     temperature_unit: 'fahrenheit',
     wind_speed_unit: 'mph',
     precipitation_unit: 'inch',

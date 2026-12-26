@@ -1498,9 +1498,38 @@ details[open] > summary::before {
   height: 9px;
 }
 
+.pop-glyph.is-mixed {
+  width: 12px;
+  height: 9px;
+}
+
 .hour-accum {
   min-block-size: 0.85rem;
   color: var(--ink-secondary);
+}
+
+.hour-accum.is-mixed-rain .pop-glyph {
+  width: 7px;
+  height: 8.5px;
+  color: var(--rain);
+}
+
+.hour-accum.is-mixed-snow .pop-glyph {
+  width: 8px;
+  height: 8px;
+  color: var(--accent-ink);
+}
+
+@media (prefers-color-scheme: dark) {
+  .hour-accum.is-mixed-snow .pop-glyph {
+    color: #93c5fd;
+  }
+}
+
+@supports (color: light-dark(white, black)) {
+  .hour-accum.is-mixed-snow .pop-glyph {
+    color: light-dark(#0369a1, #93c5fd);
+  }
 }
 
 .accum-metric-unit {

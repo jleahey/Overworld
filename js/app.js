@@ -19,15 +19,18 @@ import {
   describeImmediatePrecip,
   describeSceneStory,
   evaluateRadarInterest,
+  extractLiquidRainInches,
   fetchForecast,
   fetchNwsAlerts,
-  formatCompactAccum,
   formatPlaceLabel,
   formatPrecip,
+  formatRainAccum,
+  formatSnowAccum,
   formatSpeed,
   formatTemp,
   getCachedForecast,
   normalizeSnowInches,
+  resolvePrecipBreakdown,
   reverseGeocode,
   searchLocations,
   toUnitTemp,
@@ -125,15 +128,77 @@ function renderAlignedTempHtml(fahrenheit, unit) {
   return `<span class="col-num">${text}</span><span class="col-unit">°</span>`;
 }
 
-function renderAlignedAccumHtml(label) {
+function renderAlignedAccumHtml(label, { glyphMode = null, srNoun = '' } = {}) {
   if (!label) return '';
+  const glyph = glyphMode ? renderPrecipGlyph(glyphMode) : '';
+  const srHtml = srNoun ? `<span class="visually-hidden"> ${srNoun}</span>` : '';
   const m = label.match(/^(.+?)("|mm|cm)$/);
   if (m) {
     const core = m[1].replace('<', '&lt;');
     const unitClass = m[2] === '"' ? 'col-unit' : 'col-unit accum-metric-unit';
-    return `<span class="col-num">${core}</span><span class="${unitClass}">${m[2]}</span>`;
+    return `<span class="col-num">${glyph}<span>${core}</span></span><span class="${unitClass}">${m[2]}</span>${srHtml}`;
   }
-  return `<span class="col-num">${label.replace('<', '&lt;')}</span><span class="col-unit"></span>`;
+  return `<span class="col-num">${glyph}<span>${label.replace('<', '&lt;')}</span></span><span class="col-unit"></span>${srHtml}`;
+}
+
+function buildPrecipSlotModel(breakdown, unit, wmoCode) {
+  const rainLabel = breakdown.showRain ? formatRainAccum(breakdown.rainInches, unit, { wmoCode }) : '';
+  const snowLabel = breakdown.showSnow ? formatSnowAccum(breakdown.snowInches, unit) : '';
+  const isMixed = Boolean(rainLabel && snowLabel);
+  const precipNoun = isMixed || breakdown.mode === 'mixed'
+    ? 'rain and snow'
+    : breakdown.mode === 'snow'
+      ? 'snow'
+      : 'rain';
+  const glyphMode = isMixed || breakdown.mode === 'mixed'
+    ? 'mixed'
+    : breakdown.mode === 'snow'
+      ? 'snow'
+      : 'rain';
+  const tooltipAccum = isMixed
+    ? `${rainLabel} rain + ${snowLabel} snow`
+    : snowLabel
+      ? `${snowLabel} snow`
+      : rainLabel
+        ? `${rainLabel} rain`
+        : '';
+
+  return {
+    mode: breakdown.mode,
+    isMixed,
+    rainLabel,
+    snowLabel,
+    hasAccum: Boolean(rainLabel || snowLabel),
+    precipNoun,
+    glyphMode,
+    tooltipAccum,
+  };
+}
+
+function appendPrecipAccumRows(precipGroup, model, anyAccum) {
+  if (!anyAccum) return;
+  if (model.isMixed) {
+    const rainSpan = document.createElement('span');
+    rainSpan.className = 'hour-accum is-mixed-rain col-metric';
+    rainSpan.innerHTML = renderAlignedAccumHtml(model.rainLabel, { glyphMode: 'rain', srNoun: 'rain' });
+    const snowSpan = document.createElement('span');
+    snowSpan.className = 'hour-accum is-mixed-snow col-metric';
+    snowSpan.innerHTML = renderAlignedAccumHtml(model.snowLabel, { glyphMode: 'snow', srNoun: 'snow' });
+    precipGroup.append(rainSpan, snowSpan);
+    return;
+  }
+
+  const singleLabel = model.snowLabel || model.rainLabel;
+  const singleNoun = model.snowLabel ? 'snow' : model.rainLabel ? 'rain' : '';
+  const accumSpan = document.createElement('span');
+  accumSpan.className = singleLabel ? 'hour-accum col-metric' : 'hour-accum col-metric is-empty';
+  if (singleLabel) {
+    accumSpan.innerHTML = renderAlignedAccumHtml(singleLabel, { srNoun: singleNoun });
+  } else {
+    accumSpan.innerHTML = '<span class="col-num">00</span><span class="col-unit">"</span>';
+    accumSpan.setAttribute('aria-hidden', 'true');
+  }
+  precipGroup.appendChild(accumSpan);
 }
 
 function findCurrentHourIndex(hourlyTimes, currentTimeStr) {
@@ -427,10 +492,12 @@ function buildHourlyTakeaway(hourly, startIdx, unit = 'F', hourlyUnits = {}) {
   const endIdx = Math.min(hourly.time.length, startIdx + 24);
   let firstWet = -1;
   let firstDryAfterWet = -1;
-  let totalRainIn = 0;
+  let totalPrecipIn = 0;
+  let totalLiquidRainIn = 0;
   let totalSnowIn = 0;
   let maxHourlyRainIn = 0;
   let anySnowWet = false;
+  let anyRainWet = false;
   const snowUnit = hourlyUnits?.snowfall || 'inch';
 
   const startingWet =
@@ -441,15 +508,20 @@ function buildHourlyTakeaway(hourly, startIdx, unit = 'F', hourlyUnits = {}) {
   for (let i = startIdx; i < endIdx; i += 1) {
     const pIn = Number(hourly.precipitation[i] ?? 0);
     const sIn = normalizeSnowInches(hourly.snowfall?.[i] ?? 0, snowUnit);
+    const liquidRainIn = extractLiquidRainInches(pIn, sIn, hourly.rain?.[i], hourly.showers?.[i]);
     const pop = Number(hourly.precipitation_probability[i] ?? 0);
     const code = Number(hourly.weather_code[i] ?? 0);
     const tempF = Number(hourly.temperature_2m[i] ?? 60);
-    totalRainIn += pIn;
+    totalPrecipIn += pIn;
+    totalLiquidRainIn += liquidRainIn;
     totalSnowIn += sIn;
-    if (pIn > maxHourlyRainIn) maxHourlyRainIn = pIn;
+    if (liquidRainIn > maxHourlyRainIn) maxHourlyRainIn = liquidRainIn;
 
     const isWet = pIn > 0.01 || pop >= 40 || code >= 51;
-    if (isWet && isSnowPrecip(code, tempF)) anySnowWet = true;
+    if (isWet) {
+      if (sIn >= 0.04 || isSnowPrecip(code, tempF)) anySnowWet = true;
+      if (liquidRainIn >= 0.02 || (!isSnowPrecip(code, tempF) && sIn < 0.04)) anyRainWet = true;
+    }
 
     if (i > startIdx) {
       if (!startingWet && isWet && firstWet === -1) {
@@ -461,18 +533,26 @@ function buildHourlyTakeaway(hourly, startIdx, unit = 'F', hourlyUnits = {}) {
     }
   }
 
+  const hasMixedTotals = totalLiquidRainIn >= 0.05 && totalSnowIn >= 0.1;
+  const hasSnowTotal = totalSnowIn >= 0.1;
+  const hasRainTotal = totalLiquidRainIn >= 0.01;
+  const snowLabel = unit === 'C' ? `${(totalSnowIn * 2.54).toFixed(1)} cm` : `${totalSnowIn.toFixed(1)}"`;
+
   let totalSuffix = '';
-  if (anySnowWet && totalSnowIn >= 0.1) {
-    const snowLabel = unit === 'C' ? `${(totalSnowIn * 2.54).toFixed(1)} cm` : `${totalSnowIn.toFixed(1)}"`;
+  if (hasMixedTotals) {
+    totalSuffix = ` · ${formatPrecip(totalLiquidRainIn, unit)} rain + ~${snowLabel} snow in 24h`;
+  } else if (hasSnowTotal) {
     totalSuffix = ` · ~${snowLabel} snow in 24h`;
-  } else if (totalRainIn >= 0.01) {
-    totalSuffix = ` · ${formatPrecip(totalRainIn, unit)} in 24h`;
-  } else if ((startingWet || firstWet !== -1) && totalRainIn > 0) {
+  } else if (hasRainTotal) {
+    totalSuffix = ` · ${formatPrecip(totalLiquidRainIn, unit)} in 24h`;
+  } else if ((startingWet || firstWet !== -1) && totalPrecipIn > 0) {
     totalSuffix = unit === 'C' ? ' · <.3 mm in 24h' : ' · <.01" in 24h';
   }
 
-  const isMostlyDrizzle = !anySnowWet && maxHourlyRainIn < 0.03 && totalRainIn < 0.08;
-  const wetNoun = anySnowWet ? 'Snow' : isMostlyDrizzle ? 'Light drizzle' : 'Rain';
+  const isMixedNoun = hasMixedTotals || (anySnowWet && anyRainWet && totalLiquidRainIn >= 0.03 && totalSnowIn >= 0.05);
+  const isSnowOnly = !isMixedNoun && (hasSnowTotal || (anySnowWet && !hasRainTotal));
+  const isMostlyDrizzle = !isMixedNoun && !isSnowOnly && maxHourlyRainIn < 0.03 && totalLiquidRainIn < 0.08;
+  const wetNoun = isMixedNoun ? 'Rain & snow' : isSnowOnly ? 'Snow' : isMostlyDrizzle ? 'Light drizzle' : 'Rain';
 
   if (!startingWet && firstWet !== -1) {
     const { hour } = parsePlainDateTime(hourly.time[firstWet]);
@@ -482,7 +562,16 @@ function buildHourlyTakeaway(hourly, startIdx, unit = 'F', hourlyUnits = {}) {
     const { hour } = parsePlainDateTime(hourly.time[firstDryAfterWet]);
     return `Tapering off around ${formatHour12(hour)}${totalSuffix}`;
   }
-  if (startingWet) return `${anySnowWet ? 'Periods of snow' : isMostlyDrizzle ? 'Periods of drizzle' : 'Periods of rain'} over 24h${totalSuffix}`;
+  if (startingWet) {
+    const periodsNoun = isMixedNoun
+      ? 'Periods of rain & snow'
+      : isSnowOnly
+        ? 'Periods of snow'
+        : isMostlyDrizzle
+          ? 'Periods of drizzle'
+          : 'Periods of rain';
+    return `${periodsNoun} over 24h${totalSuffix}`;
+  }
   return 'Dry conditions expected over the next 24h';
 }
 
@@ -603,7 +692,7 @@ function renderAll({ freshnessLabel = 'Updated just now', isInitialLocationLoad 
   });
 
   const hourlySnowUnit = forecast.hourly_units?.snowfall || 'inch';
-  const hourlyAccums = [];
+  const hourlyModels = [];
   for (let i = currentHourIdx; i < sliceEnd; i += 1) {
     const offset = i - currentHourIdx;
     const tempF = sliceTemps[offset];
@@ -611,13 +700,19 @@ function renderAll({ freshnessLabel = 'Updated just now', isInitialLocationLoad 
     const precipIn = Number(hourly.precipitation[i] ?? 0);
     const snowIn = normalizeSnowInches(hourly.snowfall?.[i] ?? 0, hourlySnowUnit);
     const wmoCode = hourly.weather_code[i];
-    const snowChance = isSnowPrecip(wmoCode, tempF);
-    const showAccum = precipIn >= 0.01 || snowIn >= 0.05 || ((pop >= 25 || wmoCode >= 51) && (precipIn >= 0.004 || (wmoCode >= 51 && wmoCode <= 57)));
-    hourlyAccums.push(
-      showAccum ? formatCompactAccum(precipIn, unit, { snowInches: snowIn, isSnow: snowChance, wmoCode }) : '',
-    );
+    const breakdown = resolvePrecipBreakdown({
+      precipInches: precipIn,
+      snowInches: snowIn,
+      rainInches: hourly.rain?.[i],
+      showersInches: hourly.showers?.[i],
+      wmoCode,
+      tempF,
+      pop,
+      isDaily: false,
+    });
+    hourlyModels.push(buildPrecipSlotModel(breakdown, unit, wmoCode));
   }
-  const anyHourlyAccum = hourlyAccums.some(Boolean);
+  const anyHourlyAccum = hourlyModels.some((m) => m.hasAccum);
 
   const hourCards = [];
   for (let i = currentHourIdx; i < sliceEnd; i += 1) {
@@ -627,7 +722,7 @@ function renderAll({ freshnessLabel = 'Updated just now', isInitialLocationLoad 
     const precipIn = Number(hourly.precipitation[i] ?? 0);
     const wmoCode = hourly.weather_code[i];
     const isDayHr = hourly.is_day[i];
-    const accumLabel = hourlyAccums[offset];
+    const precipModel = hourlyModels[offset];
     const { hour } = parsePlainDateTime(hourly.time[i]);
     const timeLabelCompact = offset === 0 ? 'Now' : formatHourCompact(hour);
     const timeLabelFull = offset === 0 ? 'Now' : formatHour12(hour);
@@ -639,10 +734,8 @@ function renderAll({ freshnessLabel = 'Updated just now', isInitialLocationLoad 
     timeSpan.className = 'hour-time';
     timeSpan.textContent = timeLabelCompact;
 
-    const iconOpts = { precipProb: pop, precipInches: precipIn, tempF };
+    const iconOpts = { precipProb: pop, precipInches: precipIn, tempF, precipMode: precipModel.mode };
     const iconMeta = describeMiniIcon(wmoCode, isDayHr, iconOpts);
-    const snowChance = isSnowPrecip(wmoCode, tempF);
-    const precipNoun = snowChance ? 'snow' : 'rain';
     const tipId = `tip-hour-${offset}`;
 
     const iconBtn = document.createElement('button');
@@ -663,9 +756,9 @@ function renderAll({ freshnessLabel = 'Updated just now', isInitialLocationLoad 
     tipTitle.textContent = `${timeLabelFull} · ${iconMeta.label}`;
     const tipSub = document.createElement('span');
     tipSub.className = 'voxel-tooltip-sub';
-    tipSub.textContent = accumLabel
-      ? `${iconMeta.cue} · ${pop}% chance · ${accumLabel} ${precipNoun}`
-      : `${iconMeta.cue} · ${pop}% chance of ${precipNoun}`;
+    tipSub.textContent = precipModel.tooltipAccum
+      ? `${iconMeta.cue} · ${pop}% chance · ${precipModel.tooltipAccum}`
+      : `${iconMeta.cue} · ${pop}% chance of ${precipModel.precipNoun}`;
     tipEl.append(tipTitle, tipSub);
 
     const curveWrap = document.createElement('div');
@@ -690,23 +783,14 @@ function renderAll({ freshnessLabel = 'Updated just now', isInitialLocationLoad 
 
     const popSpan = document.createElement('span');
     const popClasses = ['hour-pop', 'col-metric'];
-    if (snowChance) popClasses.push('is-snow');
+    if (precipModel.isMixed || precipModel.mode === 'mixed') popClasses.push('is-mixed');
+    else if (precipModel.mode === 'snow') popClasses.push('is-snow');
     if (pop < 15) popClasses.push('is-dry');
     popSpan.className = popClasses.join(' ');
-    popSpan.innerHTML = `<span class="col-num">${renderPrecipGlyph(snowChance)}<span>${pop}</span></span><span class="col-unit">%</span><span class="visually-hidden"> chance of ${precipNoun}</span>`;
+    popSpan.innerHTML = `<span class="col-num">${renderPrecipGlyph(precipModel.glyphMode)}<span>${pop}</span></span><span class="col-unit">%</span><span class="visually-hidden"> chance of ${precipModel.precipNoun}</span>`;
     precipGroup.appendChild(popSpan);
 
-    if (anyHourlyAccum) {
-      const accumSpan = document.createElement('span');
-      accumSpan.className = accumLabel ? 'hour-accum col-metric' : 'hour-accum col-metric is-empty';
-      if (accumLabel) {
-        accumSpan.innerHTML = renderAlignedAccumHtml(accumLabel);
-      } else {
-        accumSpan.innerHTML = '<span class="col-num">00</span><span class="col-unit">"</span>';
-        accumSpan.setAttribute('aria-hidden', 'true');
-      }
-      precipGroup.appendChild(accumSpan);
-    }
+    appendPrecipAccumRows(precipGroup, precipModel, anyHourlyAccum);
 
     li.append(timeSpan, iconBtn, tipEl, curveWrap, precipGroup);
     hourCards.push(li);
@@ -721,7 +805,7 @@ function renderAll({ freshnessLabel = 'Updated just now', isInitialLocationLoad 
   const weekSpan = Math.max(1, weekHigh - weekLow);
   const dailySnowUnit = forecast.daily_units?.snowfall_sum || 'inch';
 
-  const dailyAccums = [];
+  const dailyModels = [];
   for (let i = 0; i < dayCount; i += 1) {
     const lowF = Number(daily.temperature_2m_min[i]);
     const highF = Number(daily.temperature_2m_max[i]);
@@ -730,13 +814,23 @@ function renderAll({ freshnessLabel = 'Updated just now', isInitialLocationLoad 
     const precipSum = Number(daily.precipitation_sum[i] ?? 0);
     const snowSum = normalizeSnowInches(daily.snowfall_sum?.[i] ?? 0, dailySnowUnit);
     const wmoCode = daily.weather_code[i];
-    const snowChance = isSnowPrecip(wmoCode, highF <= 34 ? highF : midTempF);
-    const showAccum = precipSum >= 0.01 || snowSum >= 0.05 || (pop >= 25 && precipSum >= 0.004);
-    dailyAccums.push(
-      showAccum ? formatCompactAccum(precipSum, unit, { snowInches: snowSum, isSnow: snowChance, wmoCode }) : '',
-    );
+    const breakdown = resolvePrecipBreakdown({
+      precipInches: precipSum,
+      snowInches: snowSum,
+      rainInches: daily.rain_sum?.[i],
+      showersInches: daily.showers_sum?.[i],
+      wmoCode,
+      tempF: midTempF,
+      pop,
+      isDaily: true,
+    });
+    dailyModels.push(buildPrecipSlotModel(breakdown, unit, wmoCode));
   }
-  const anyDailyAccum = dailyAccums.some(Boolean);
+  const anyDailyAccum = dailyModels.some((m) => m.hasAccum);
+  const anyDailySnow = dailyModels.some((m) => Boolean(m.snowLabel));
+  if (els.dailyTakeaway && unit === 'C') {
+    els.dailyTakeaway.textContent = anyDailySnow ? 'High / low · % & mm/cm' : 'High / low · % & mm';
+  }
 
   const dayCards = [];
   for (let i = 0; i < dayCount; i += 1) {
@@ -745,7 +839,7 @@ function renderAll({ freshnessLabel = 'Updated just now', isInitialLocationLoad 
     const pop = Math.round(Number(daily.precipitation_probability_max[i] ?? 0));
     const precipSum = Number(daily.precipitation_sum[i] ?? 0);
     const wmoCode = daily.weather_code[i];
-    const accumLabel = dailyAccums[i];
+    const precipModel = dailyModels[i];
     const bottomPct = ((lowF - weekLow) / weekSpan) * 100;
     const spanPct = ((highF - lowF) / weekSpan) * 100;
     const dayLabel = i === 0 ? 'Today' : getWeekdayShort(daily.time[i]);
@@ -758,10 +852,8 @@ function renderAll({ freshnessLabel = 'Updated just now', isInitialLocationLoad 
     daySpan.textContent = dayLabel;
 
     const midTempF = (lowF + highF) / 2;
-    const iconOpts = { precipProb: pop, precipInches: precipSum, tempF: midTempF };
+    const iconOpts = { precipProb: pop, precipInches: precipSum, tempF: midTempF, precipMode: precipModel.mode };
     const iconMeta = describeMiniIcon(wmoCode, 1, iconOpts);
-    const snowChance = isSnowPrecip(wmoCode, highF <= 34 ? highF : midTempF);
-    const precipNoun = snowChance ? 'snow' : 'rain';
     const tipId = `tip-day-${i}`;
 
     const iconBtn = document.createElement('button');
@@ -782,9 +874,9 @@ function renderAll({ freshnessLabel = 'Updated just now', isInitialLocationLoad 
     tipTitle.textContent = `${dayLabel} · ${iconMeta.label}`;
     const tipSub = document.createElement('span');
     tipSub.className = 'voxel-tooltip-sub';
-    tipSub.textContent = accumLabel
-      ? `${iconMeta.cue} · ${pop}% chance · ${accumLabel} total`
-      : `${iconMeta.cue} · ${pop}% chance of ${precipNoun}`;
+    tipSub.textContent = precipModel.tooltipAccum
+      ? `${iconMeta.cue} · ${pop}% chance · ${precipModel.tooltipAccum}`
+      : `${iconMeta.cue} · ${pop}% chance of ${precipModel.precipNoun}`;
     tipEl.append(tipTitle, tipSub);
 
     const vbarCol = document.createElement('div');
@@ -822,23 +914,14 @@ function renderAll({ freshnessLabel = 'Updated just now', isInitialLocationLoad 
 
     const popSpan = document.createElement('span');
     const popClasses = ['hour-pop', 'col-metric'];
-    if (snowChance) popClasses.push('is-snow');
+    if (precipModel.isMixed || precipModel.mode === 'mixed') popClasses.push('is-mixed');
+    else if (precipModel.mode === 'snow') popClasses.push('is-snow');
     if (pop < 10) popClasses.push('is-dry');
     popSpan.className = popClasses.join(' ');
-    popSpan.innerHTML = `<span class="col-num">${renderPrecipGlyph(snowChance)}<span>${pop}</span></span><span class="col-unit">%</span><span class="visually-hidden"> chance of ${precipNoun}</span>`;
+    popSpan.innerHTML = `<span class="col-num">${renderPrecipGlyph(precipModel.glyphMode)}<span>${pop}</span></span><span class="col-unit">%</span><span class="visually-hidden"> chance of ${precipModel.precipNoun}</span>`;
     precipGroup.appendChild(popSpan);
 
-    if (anyDailyAccum) {
-      const accumSpan = document.createElement('span');
-      accumSpan.className = accumLabel ? 'hour-accum col-metric' : 'hour-accum col-metric is-empty';
-      if (accumLabel) {
-        accumSpan.innerHTML = renderAlignedAccumHtml(accumLabel);
-      } else {
-        accumSpan.innerHTML = '<span class="col-num">00</span><span class="col-unit">"</span>';
-        accumSpan.setAttribute('aria-hidden', 'true');
-      }
-      precipGroup.appendChild(accumSpan);
-    }
+    appendPrecipAccumRows(precipGroup, precipModel, anyDailyAccum);
 
     li.append(daySpan, iconBtn, tipEl, vbarCol, precipGroup);
     dayCards.push(li);
